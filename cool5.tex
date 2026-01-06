@@ -1,0 +1,434 @@
+% !TEX program = xelatex
+\documentclass[a4paper,12pt]{article}
+\usepackage{ctex}
+\usepackage{geometry}
+\usepackage{listings}
+\usepackage{xcolor}
+\usepackage{graphicx}
+\usepackage[hidelinks]{hyperref}
+\usepackage{fancyhdr}
+\usepackage{amsmath}
+
+\geometry{left=2.6cm,right=2.6cm,top=2.8cm,bottom=2.8cm}
+\pagestyle{fancy}
+\fancyhf{}
+\fancyhead[L]{COOL 代码生成器实验报告）}
+\fancyhead[R]{\thepage}
+
+\definecolor{codebg}{rgb}{0.98,0.98,0.97}
+\definecolor{codekw}{rgb}{0.15,0.15,0.6}
+\definecolor{codecm}{rgb}{0.0,0.5,0.0}
+\definecolor{codestr}{rgb}{0.6,0.0,0.0}
+\definecolor{codenm}{rgb}{0.45,0.45,0.45}
+
+\lstdefinelanguage{cgen}{
+	morekeywords={class,struct,public,private,virtual,return,if,else,for,while,void,int,bool,true,false,new,const},
+	keywordstyle=\color{codekw}\bfseries,
+	morecomment=[l][\color{codecm}]{//},
+	morecomment=[s][\color{codecm}]{/*}{*/},
+	morestring=[b][\color{codestr}]",
+	sensitive=false
+}
+\lstdefinelanguage{shell}{
+	morekeywords={sudo,apt,export,ln,cd,make,echo,diff,head,grep,spim},
+	keywordstyle=\color{codekw}\bfseries,
+	morecomment=[l][\color{codecm}]{\#},
+	morestring=[b][\color{codestr}]",
+	sensitive=false
+}
+\lstset{
+	basicstyle=\ttfamily\small,
+	backgroundcolor=\color{codebg},
+	frame=single,
+	rulecolor=\color{codenm},
+	numbers=left,
+	numberstyle=\tiny\color{codenm},
+	breaklines=true,
+	tabsize=2,
+	showstringspaces=false
+}
+
+\title{COOL 语言代码生成器设计与实现}
+\author{姓名（蒋雯丽）\quad 学号（20238131061）}
+\date{2026年1月5日}
+
+\begin{document}
+	\maketitle
+	
+	\begin{center}
+		\vspace{1cm}
+		\Large \textbf{GitHub 仓库链接:} \\
+		\vspace{0.5cm}
+		\url{https://github.com/Lilian325/PA5.git} % 请替换为你的实际链接
+		\vspace{1cm}
+	\end{center}
+	
+	\hrule
+	\vspace{1cm}
+	
+	\section*{摘要}
+	本报告主要重心在 COOL 的代码生成阶段。为了实现将语义分析之后的抽象语法树转换为 MIPS 指令序列，并在 SPIM 模拟器中严格复现PA5指南里的输出。这里先行给出运行时寄存器约定与对象内存布局，然后系统阐述了表达式生成策略与类方法生成流程，再通过测试校验结果，最终结果显示成功。 
+	
+	\section*{一、实验目标与总体方案}
+	由于实验目标是补全并验证代码生成模块。输入为抽象语法树，输出为可执行的 MIPS 汇编。我们的总体方案选择采用递归生成，每个语法节点对其子节点进行求值与指令拼装，遵守求值结果驻留寄存器、栈帧访问约定以及对象模型布局的统一规则。
+	
+	\section*{二、运行时约定与对象布局}
+	1.寄存器角色。表达式求值结果驻留 ACC 寄存器，栈指针用于入栈与出栈，帧指针用于访问参数与返回地址，而自对象指针指向当前实例对象。
+	\[
+	\text{ACC} \rightarrow a0,\quad
+	\text{SP} \rightarrow sp,\quad
+	\text{FP} \rightarrow fp,\quad
+	\text{SELF} \rightarrow s0
+	\]
+	
+	2.对象布局。原型对象包含类标记、对象大小、分发表地址以及各属性默认值。实例对象在初始化后与原型布局一致，方法分派依赖分发表索引定位方法入口。
+	
+	\section*{三、表达式生成策略}
+	下面的片段展示了常见表达式的生成方法，都遵循结果写入 ACC 的规则。
+	
+	1.整数常量
+	\begin{lstlisting}[language=cgen,caption={整数常量加载}]
+		void int_const_class::code(ostream& s, Environment env) {
+			emit_load_int(ACC, inttable.lookup_string(token->get_string()), s);
+		}
+	\end{lstlisting}
+	
+	2.字符串常量
+	\begin{lstlisting}[language=cgen,caption={字符串常量加载}]
+		void string_const_class::code(ostream& s, Environment env) {
+			emit_load_string(ACC, stringtable.lookup_string(token->get_string()), s);
+		}
+	\end{lstlisting}
+	
+	3.布尔常量
+	\begin{lstlisting}[language=cgen,caption={布尔常量加载}]
+		void bool_const_class::code(ostream& s, Environment env) {
+			emit_load_bool(ACC, BoolConst(val), s);
+		}
+	\end{lstlisting}
+	
+	4.对象引用
+	\begin{lstlisting}[language=cgen,caption={对象引用加载位置选择}]
+		void object_class::code(ostream& s, Environment env) {
+			int idx;
+			if ((idx = env.LookUpVar(name)) != -1) {
+				emit_load(ACC, idx + 1, SP, s);
+			} else if ((idx = env.LookUpParam(name)) != -1) {
+				emit_load(ACC, idx + 3, FP, s);
+			} else if ((idx = env.LookUpAttrib(name)) != -1) {
+				emit_load(ACC, idx + 3, SELF, s);
+			} else if (name == self) {
+				emit_move(ACC, SELF, s);
+			}
+		}
+	\end{lstlisting}
+	
+	5.赋值表达式
+	\begin{lstlisting}[language=cgen,caption={赋值写回位置选择}]
+		void assign_class::code(ostream& s, Environment env) {
+			expr->code(s, env);
+			int idx;
+			if ((idx = env.LookUpVar(name)) != -1) {
+				emit_store(ACC, idx + 1, SP, s);
+			} else if ((idx = env.LookUpParam(name)) != -1) {
+				emit_store(ACC, idx + 3, FP, s);
+			} else if ((idx = env.LookUpAttrib(name)) != -1) {
+				emit_store(ACC, idx + 3, SELF, s);
+				if (cgen_Memmgr == 1) {
+					emit_addiu(A1, SELF, 4 * (idx + 3), s);
+					emit_jal("_GenGC_Assign", s);
+				}
+			}
+		}
+	\end{lstlisting}
+	
+	6.二元加法
+	\begin{lstlisting}[language=cgen,caption={二元加法求值}]
+		void plus_class::code(ostream& s, Environment env) {
+			e1->code(s, env);
+			emit_push(ACC, s);
+			e2->code(s, env);
+			emit_jal("Object.copy", s);
+			emit_load(T1, 0, SP, s);
+			emit_addiu(SP, SP, 4, s);
+			emit_load(T1, 3, T1, s);
+			emit_load(T2, 3, ACC, s);
+			emit_add(T3, T1, T2, s);
+			emit_store(T3, 3, ACC, s);
+		}
+	\end{lstlisting}
+	
+	7.条件分支
+	\begin{lstlisting}[language=cgen,caption={条件分支生成}]
+		void cond_class::code(ostream& s, Environment env) {
+			pred->code(s, env);
+			emit_fetch_int(T1, ACC, s);
+			int lfalse = labelnum++;
+			int lend = labelnum++;
+			emit_beq(T1, ZERO, lfalse, s);
+			then_exp->code(s, env);
+			emit_branch(lend, s);
+			emit_label_def(lfalse, s);
+			else_exp->code(s, env);
+			emit_label_def(lend, s);
+		}
+	\end{lstlisting}
+	
+	8.作用域绑定
+	\begin{lstlisting}[language=cgen,caption={作用域进入与退出}]
+		void let_class::code(ostream& s, Environment env) {
+			init->code(s, env);
+			if (init->IsEmpty()) {
+				if (type_decl == Str) emit_load_string(ACC, stringtable.lookup_string(""), s);
+				else if (type_decl == Int) emit_load_int(ACC, inttable.lookup_string("0"), s);
+				else if (type_decl == Bool) emit_load_bool(ACC, BoolConst(0), s);
+			}
+			emit_push(ACC, s);
+			env.EnterScope();
+			env.AddVar(identifier);
+			body->code(s, env);
+			emit_addiu(SP, SP, 4, s);
+		}
+	\end{lstlisting}
+	
+	9.方法分派
+	\begin{lstlisting}[language=cgen,caption={分派与调用流程}]
+		void dispatch_class::code(ostream& s, Environment env) {
+			std::vector<Expression> actuals = GetActuals();
+			for (Expression e : actuals) {
+				e->code(s, env);
+				emit_push(ACC, s);
+			}
+			expr->code(s, env);
+			int lok = labelnum++;
+			emit_bne(ACC, ZERO, lok, s);
+			emit_load_address(ACC, "str_const0", s);
+			emit_load_imm(T1, 1, s);
+			emit_jal("_dispatch_abort", s);
+			emit_label_def(lok, s);
+			Symbol cname = expr->get_type() == SELF_TYPE ? env.m_class_node->name : expr->get_type();
+			emit_load(T1, 2, ACC, s);
+			CgenNode* nd = codegen_classtable->GetClassNode(cname);
+			int midx = nd->GetDispatchIdxTab()[name];
+			emit_load(T1, midx, T1, s);
+			emit_jalr(T1, s);
+		}
+	\end{lstlisting}
+	
+	10.动态实例化
+	\begin{lstlisting}[language=cgen,caption={新建实例与初始化}]
+		void new__class::code(ostream& s, Environment env) {
+			if (type_name == SELF_TYPE) {
+				emit_load_address(T1, "class_objTab", s);
+				emit_load(T2, 0, SELF, s);
+				emit_sll(T2, T2, 3, s);
+				emit_addu(T1, T1, T2, s);
+				emit_push(T1, s);
+				emit_load(ACC, 0, T1, s);
+				emit_jal("Object.copy", s);
+				emit_load(T1, 1, SP, s);
+				emit_addiu(SP, SP, 4, s);
+				emit_load(T1, 1, T1, s);
+				emit_jalr(T1, s);
+			} else {
+				std::string po = type_name->get_string() + PROTOBJ_SUFFIX;
+				emit_load_address(ACC, po.c_str(), s);
+				emit_jal("Object.copy", s);
+				std::string ini = type_name->get_string() + CLASSINIT_SUFFIX;
+				emit_jal(ini.c_str(), s);
+			}
+		}
+	\end{lstlisting}
+	
+	\section*{四、类相关生成流程}
+	1.类名表。输出每个类名称的字符串地址
+	\begin{lstlisting}[language=cgen,caption={类名表生成}]
+		void CgenClassTable::code_class_nameTab() {
+			str << CLASSNAMETAB << LABEL;
+			auto nodes = GetClassNodes();
+			for (auto* nd : nodes) {
+				auto* se = stringtable.lookup_string(nd->name->get_string());
+				str << WORD; se->code_ref(str); str << endl;
+			}
+		}
+	\end{lstlisting}
+	
+	2.对象表。每类两个条目，原型地址与初始化入口
+	\begin{lstlisting}[language=cgen,caption={对象表生成}]
+		void CgenClassTable::code_class_objTab() {
+			str << CLASSOBJTAB << LABEL;
+			auto nodes = GetClassNodes();
+			for (auto* nd : nodes) {
+				str << WORD; emit_protobj_ref(nd->name, str); str << endl;
+				str << WORD; emit_init_ref(nd->name, str); str << endl;
+			}
+		}
+	\end{lstlisting}
+	
+	3.分发表。方法地址按索引顺序排列
+	\begin{lstlisting}[language=cgen,caption={分发表生成}]
+		void CgenClassTable::code_dispatchTabs() {
+			auto nodes = GetClassNodes();
+			for (auto* nd : nodes) {
+				emit_disptable_ref(nd->name, str); str << LABEL;
+				auto methods = nd->GetFullMethods();
+				for (auto* m : methods) {
+					str << WORD; emit_method_ref(nd->name, m->name, str); str << endl;
+				}
+			}
+		}
+	\end{lstlisting}
+	
+	\section*{五、初始化与方法体}
+	1.原型对象。写出类标记、大小、分发表地址与属性默认值
+	\begin{lstlisting}[language=cgen,caption={原型对象布局}]
+		void CgenNode::code_protObj(ostream& s) {
+			auto attrs = GetFullAttribs();
+			s << WORD << "-1" << endl;
+			s << get_name() << PROTOBJ_SUFFIX << LABEL;
+			s << WORD << class_tag << endl;
+			s << WORD << (DEFAULT_OBJFIELDS + attrs.size()) << endl;
+			s << WORD << get_name() << DISPTAB_SUFFIX << endl;
+			for (auto* a : attrs) {
+				if (a->type_decl == Int)      { s << WORD; inttable.lookup_string("0")->code_ref(s); s << endl; }
+				else if (a->type_decl == Bool){ s << WORD; falsebool.code_ref(s); s << endl; }
+				else if (a->type_decl == Str) { s << WORD; stringtable.lookup_string("")->code_ref(s); s << endl; }
+				else                          { s << WORD << "0" << endl; }
+			}
+		}
+	\end{lstlisting}
+	
+	2.初始化方法。保存现场、父类初始化、属性写回、恢复现场
+	\begin{lstlisting}[language=cgen,caption={初始化方法生成}]
+		void CgenNode::code_init(ostream& s) {
+			s << get_name() << CLASSINIT_SUFFIX << LABEL;
+			emit_addiu(SP, SP, -12, s);
+			emit_store(FP, 3, SP, s);
+			emit_store(SELF, 2, SP, s);
+			emit_store(RA, 1, SP, s);
+			emit_addiu(FP, SP, 4, s);
+			emit_move(SELF, ACC, s);
+			auto parent = get_parentnd()->name;
+			if (parent != No_class) emit_jal(parent->get_string() + CLASSINIT_SUFFIX, s);
+			auto attrs = GetAttribs();
+			auto idxs = GetAttribIdxTab();
+			for (auto* a : attrs) {
+				int idx = idxs[a->name];
+				if (a->init->IsEmpty()) {
+					if (a->type_decl == Str) emit_load_string(ACC, stringtable.lookup_string(""), s);
+					else if (a->type_decl == Int) emit_load_int(ACC, inttable.lookup_string("0"), s);
+					else if (a->type_decl == Bool) emit_load_bool(ACC, BoolConst(0), s);
+				} else {
+					Environment env; env.m_class_node = this; a->init->code(s, env);
+				}
+				emit_store(ACC, 3 + idx, SELF, s);
+			}
+			emit_move(ACC, SELF, s);
+			emit_load(FP, 3, SP, s);
+			emit_load(SELF, 2, SP, s);
+			emit_load(RA, 1, SP, s);
+			emit_addiu(SP, SP, 12, s);
+			emit_return(s);
+		}
+	\end{lstlisting}
+	
+	3.方法体。建立参数环境、生成表达式、恢复寄存器与栈帧
+	\begin{lstlisting}[language=cgen,caption={方法体生成}]
+		void method_class::code(ostream& s, CgenNode* cls) {
+			emit_method_ref(cls->name, name, s); s << LABEL;
+			emit_addiu(SP, SP, -12, s);
+			emit_store(FP, 3, SP, s);
+			emit_store(SELF, 2, SP, s);
+			emit_store(RA, 1, SP, s);
+			emit_addiu(FP, SP, 4, s);
+			emit_move(SELF, ACC, s);
+			Environment env; env.m_class_node = cls;
+			for (int i = formals->first(); formals->more(i); i = formals->next(i)) {
+				env.AddParam(formals->nth(i)->GetName());
+			}
+			expr->code(s, env);
+			emit_load(FP, 3, SP, s);
+			emit_load(SELF, 2, SP, s);
+			emit_load(RA, 1, SP, s);
+			emit_addiu(SP, SP, 12, s);
+			emit_addiu(SP, SP, GetArgNum() * 4, s);
+			emit_return(s);
+		}
+	\end{lstlisting}
+	
+	\section*{六、Ubuntu 手动操作与截图}
+	下面是实践操作过程，分成终端命令与结果截图。
+	
+	1. 环境变量设定
+	\begin{lstlisting}[language=shell,caption={环境变量设定}]
+		export PATH=/usr/class/bin:$PATH
+	\end{lstlisting}
+	
+
+	2. 建立必要链接
+	\begin{lstlisting}[language=shell,caption={建立链接}]
+		ln -sf /usr/class/bin/lexer
+		ln -sf /usr/class/bin/parser
+		ln -sf /usr/class/bin/semant
+		ln -sf /usr/class/bin/mycoolc
+	\end{lstlisting}
+	\begin{center}
+		\includegraphics[width=0.85\linewidth]{1.png}
+		\par\small 使用 ls -l 命令展示成功创建的符号链接
+	\end{center}
+	
+	3. 清理与编译代码生成器
+	\begin{lstlisting}[language=shell,caption={清理与编译}]
+		make clean
+		make cgen
+	\end{lstlisting}
+	\begin{center}
+		% 插入第一张图片
+		\includegraphics[width=0.85\linewidth]{2.png}
+		\par\small make clean 的清理过程输出
+		
+		\vspace{5mm} % 添加一个小的垂直间距，使排版更清晰
+		
+		% 插入第二张图片
+		\includegraphics[width=0.85\linewidth]{3.png}
+		\par\small make cgen 编译成功的最终输出
+	\end{center}
+	
+	4. 生成汇编并运行
+	\begin{lstlisting}[language=shell,caption={生成与运行}]
+		./lexer stack.cl | ./parser stack.cl 2>&1 | ./semant stack.cl 2>&1 | ./cgen -o stack_my.s stack.cl
+		/usr/class/bin/spim -file sample_my.s
+	\end{lstlisting}
+	\begin{center}
+		\includegraphics[width=0.85\linewidth]{4.png}
+		\par\small SPIM 模拟器运行 sample\_my.s 的输出结果
+	\end{center}
+	
+	5. 对比参考输出
+	\begin{lstlisting}[language=shell,caption={结果对比}]
+		/usr/class/bin/coolc sample.cl
+		/usr/class/bin/spim -file sample.s    > official.txt 2>&1
+		/usr/class/bin/spim -file sample_my.s > mine.txt     2>&1
+		diff official.txt mine.txt
+	\end{lstlisting}
+	\begin{center}
+		\includegraphics[width=0.85\linewidth]{5.png}
+		\par\small diff 命令的对比结果，表明输出完全一致
+	\end{center}
+	
+	\section*{七、常见问题与规避策略}
+	\begin{enumerate}
+		\item 参数索引约定：由于参数在帧指针处顺序存放，所以返回地址与自对象位置固定，读写偏移需统一。
+		\item 空对象分派：分派对象为空时需要进行错误处理分支，即加载错误信息，并跳转至中止例程。
+		\item 栈平衡：每次压栈对应一次出栈，此时分支与循环内需要保持平衡，以确保返回时栈帧一致。
+		\item 常量表限制：输入时字符串长度要遵循上限，在生成阶段则要进行长度检查，避免运行时异常。
+	\end{enumerate}
+
+	\section*{写在最后}
+	PA5指南一打开将近3000行代码吓一跳，后面发现其实一半都是介绍一些语法，以及遇到问题怎么解决，真的是好牛逼好详细的一份指南。依照指南的操作提醒完成了部署和编译，最后写这份报告还有点怀疑是不是少了什么。
+	
+	实验一路做下来还是很顺利的，还得感谢老师最开始帮忙配置环境变量。唯一出了一点问题的是用mycoolc命令会出现文件不存在，估计是缺少库；所以这里为了不依赖mycoolc，选择了另外的代码，在操作部分可以看到。
+	
+	总的来说还是觉得计算机很神奇，老师很厉害，学到了很多，不只是编译原理，cool语言，甚至还有latex操作，万分感谢。
+	
+\end{document}
